@@ -89,6 +89,36 @@ class Test(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     battery_service.charge_battery({"active_power_to_charge": amount_to_charge}, START_DATE_TIME, TimeStepInformation(0, SIMULATION_DURATION_IN_SECONDS), TEST_ID, self.energy_system)
 
+    def test_when_overshoot_is_within_tolerance_charge_is_limited_to_the_battery(self):
+        capacity = 37566460.03281124
+        # (start charge, overshoot in J, expected charge, or None if the request must be rejected)
+        test_cases = [
+            (capacity, 1.6, capacity),  # size of the solver residue that stopped run r177
+            (capacity, 9.9, capacity),
+            (capacity, 10.1, None),
+            (0.0, -9.9, 0.0),
+            (0.0, -10.1, None),
+        ]
+        for start_charge, overshoot, expected_charge in test_cases:
+            with self.subTest(start_charge=start_charge, overshoot=overshoot):
+                battery_service = ExampleBatteryService()
+                battery_service.influx_connector = InfluxDBMock()
+                battery_service.init_calculation_service(self.energy_system)
+                battery_service.current_charge[TEST_ID] = start_charge
+                if overshoot > 0:
+                    power = overshoot / (900 * battery_service.charge_efficiency[TEST_ID])
+                else:
+                    power = overshoot * battery_service.discharge_efficiency[TEST_ID] / 900
+                arguments = ({"active_power_to_charge": power}, START_DATE_TIME, TimeStepInformation(0, SIMULATION_DURATION_IN_SECONDS), TEST_ID, self.energy_system)
+
+                if expected_charge is None:
+                    with self.assertRaises(ValueError):
+                        battery_service.charge_battery(*arguments)
+                    self.assertEqual(battery_service.current_charge[TEST_ID], start_charge)
+                else:
+                    battery_service.charge_battery(*arguments)
+                    self.assertEqual(battery_service.current_charge[TEST_ID], expected_charge)
+
     def test_when_battery_gets_charged_soc_is_written_to_influx(self):
         test_cases = [
             ChargeTestcase(

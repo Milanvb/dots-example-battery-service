@@ -8,6 +8,10 @@ from esdl import EnergySystem
 from ExampleBatteryService.example_battery_service_base import ExampleBatteryServiceBase
 from ExampleBatteryService.example_battery_service_dataclasses import MaxChargeAndDischargeOutput, SendSocOutput
 
+# Overshoot (J) accepted above full or below empty. The HEMS plans in kWh with a solver tolerance of
+# 1e-6 kWh = 3.6 J, so a full battery can get a request that is a few joules too large.
+CHARGE_TOLERANCE_JOULES = 10
+
 class ExampleBatteryService(ExampleBatteryServiceBase): 
 
     def init_calculation_service(self, energy_system: EnergySystem):
@@ -53,9 +57,11 @@ class ExampleBatteryService(ExampleBatteryServiceBase):
             amount_to_charge_joules = self.max_charge_and_discharge_period_seconds * self.charge_efficiency[esdl_id] * amount_to_charge
         else: # discharging: storage loses terminal energy / eta_dis
             amount_to_charge_joules = self.max_charge_and_discharge_period_seconds * amount_to_charge / self.discharge_efficiency[esdl_id]
-        if self.current_charge[esdl_id] + amount_to_charge_joules > self.max_capacity[esdl_id] + 1 or self.current_charge[esdl_id] + amount_to_charge_joules < -1:
+        new_charge = self.current_charge[esdl_id] + amount_to_charge_joules
+        if new_charge > self.max_capacity[esdl_id] + CHARGE_TOLERANCE_JOULES or new_charge < -CHARGE_TOLERANCE_JOULES:
             raise ValueError(f"Battery {esdl_id} cannot be charged with {amount_to_charge} W at time {simulation_time}. Current charge: {self.current_charge[esdl_id]} J, Max capacity: {self.max_capacity[esdl_id]} J")
-        self.current_charge[esdl_id] += amount_to_charge_joules 
+        # Drop the accepted overshoot, so that it is not sent to the HEMS and cannot add up
+        self.current_charge[esdl_id] = min(max(new_charge, 0.0), self.max_capacity[esdl_id])
         state_of_charge = (self.current_charge[esdl_id] / self.max_capacity[esdl_id]) * 100
         LOGGER.debug(f"Battery {esdl_id} charged with {amount_to_charge} W at time {simulation_time}. New state of charge: {state_of_charge} %")
         self.influx_connector.set_time_step_data_point(esdl_id, "StateOfCharge", simulation_time, state_of_charge)
